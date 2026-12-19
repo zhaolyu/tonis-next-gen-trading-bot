@@ -37,3 +37,36 @@ def cap_position_fraction(
 
     stop_distance = (entry_price - stop_price) / entry_price
     return min(fraction, max_position_size, max_risk_pct / stop_distance)
+
+
+def cap_scale_in_notional(
+    requested_notional: float,
+    existing_cost: float,
+    stop_distance: float,
+    equity: float,
+    max_risk_pct: float,
+) -> float:
+    """
+    Return how much to add (in quote currency) to an open long.
+
+    stop_distance is the stop's distance below the position's average entry,
+    as a fraction (0.02 = 2%), and is assumed to hold after the add. The add is
+    shrunk so that the whole position's loss at the stop,
+    (existing_cost + add) * stop_distance, is at most max_risk_pct of equity.
+
+    Returns 0.0 when there is no room left or any input is invalid.
+    """
+    values = (requested_notional, existing_cost, stop_distance, equity, max_risk_pct)
+    if not all(math.isfinite(v) for v in values):
+        return 0.0
+    if (requested_notional <= 0 or existing_cost < 0 or stop_distance <= 0
+            or equity <= 0 or max_risk_pct <= 0):
+        return 0.0
+
+    budget = max_risk_pct * equity / stop_distance
+    room = budget - existing_cost
+    # Rounding can leave ~1e-14 of room after a position opened at the limit;
+    # treat anything below a billionth of the budget as none, not a dust buy.
+    if room <= budget * 1e-9:
+        return 0.0
+    return min(requested_notional, room)

@@ -157,6 +157,8 @@ def main():
             db_manager=db_manager,
             enable_database=config.enable_database,
             enable_csv_logging=config.enable_csv_logging,
+            max_position_risk_pct=config.max_position_risk_pct,
+            max_position_size=config.max_position_size,
         )
     
     # Initialize strategy system

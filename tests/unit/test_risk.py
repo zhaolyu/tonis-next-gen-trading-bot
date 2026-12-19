@@ -12,7 +12,7 @@ import math
 import random
 import unittest
 
-from risk import cap_position_fraction
+from risk import cap_position_fraction, cap_scale_in_notional
 
 
 class TestCapPositionFraction(unittest.TestCase):
@@ -95,6 +95,86 @@ class TestCapPositionFraction(unittest.TestCase):
                 self.assertLess(stop, entry)
                 risk = got * (entry - stop) / entry
                 self.assertLessEqual(risk, max_risk + 1e-12)
+
+
+class TestCapScaleInNotional(unittest.TestCase):
+    """
+    Contract: when adding to an open long whose stop sits stop_distance below
+    its (average) entry, the add is shrunk so the WHOLE position's loss at the
+    stop is at most max_risk_pct of equity. Never more than requested; 0.0 when
+    there is no room or an input is invalid.
+    """
+
+    def test_keeps_requested_add_when_room_remains(self):
+        # 1% of 1000 = 10 risk; at a 2% stop that allows 500 of cost; 100 held
+        self.assertAlmostEqual(
+            cap_scale_in_notional(200.0, existing_cost=100.0, stop_distance=0.02,
+                                  equity=1000.0, max_risk_pct=0.01),
+            200.0,
+        )
+
+    def test_shrinks_add_to_remaining_risk_budget(self):
+        self.assertAlmostEqual(
+            cap_scale_in_notional(600.0, existing_cost=100.0, stop_distance=0.02,
+                                  equity=1000.0, max_risk_pct=0.01),
+            400.0,
+        )
+
+    def test_refuses_add_when_position_already_at_or_over_limit(self):
+        for held in (500.0, 600.0):
+            with self.subTest(held=held):
+                self.assertEqual(
+                    cap_scale_in_notional(100.0, existing_cost=held, stop_distance=0.02,
+                                          equity=1000.0, max_risk_pct=0.01),
+                    0.0,
+                )
+
+    def test_refuses_add_when_budget_used_up_to_float_residue(self):
+        # A position opened at exactly the limit leaves ~1e-14 of "room"
+        # from rounding; that must not turn into a dust-sized buy.
+        # These are the exact floats PaperTrader produces for a 5% stop.
+        distance = (50000.0 - 47500.0) / 50000.0
+        held = 1000.0 * (0.01 / distance)  # 199.99999999999997
+        self.assertEqual(
+            cap_scale_in_notional(160.0, existing_cost=held, stop_distance=distance,
+                                  equity=1000.0, max_risk_pct=0.01),
+            0.0,
+        )
+
+    def test_refuses_add_on_invalid_inputs(self):
+        base = dict(requested_notional=100.0, existing_cost=100.0, stop_distance=0.02,
+                    equity=1000.0, max_risk_pct=0.01)
+        bad = [
+            dict(requested_notional=float("nan")),
+            dict(requested_notional=-1.0),
+            dict(existing_cost=-1.0),
+            dict(stop_distance=0.0),
+            dict(stop_distance=-0.01),
+            dict(stop_distance=float("inf")),
+            dict(equity=0.0),
+            dict(max_risk_pct=0.0),
+        ]
+        for override in bad:
+            with self.subTest(**{k: str(v) for k, v in override.items()}):
+                self.assertEqual(cap_scale_in_notional(**{**base, **override}), 0.0)
+
+    def test_property_total_position_never_exceeds_risk_limit(self):
+        rng = random.Random(1219)
+        for _ in range(20000):
+            requested = rng.uniform(-100.0, 5000.0)
+            held = rng.uniform(0.0, 3000.0)
+            distance = rng.uniform(-0.05, 0.5)
+            equity = rng.uniform(1.0, 10000.0)
+            max_risk = rng.uniform(0.0, 0.05)
+
+            got = cap_scale_in_notional(requested, held, distance, equity, max_risk)
+
+            self.assertTrue(math.isfinite(got))
+            self.assertGreaterEqual(got, 0.0)
+            self.assertLessEqual(got, max(requested, 0.0) + 1e-9)
+            if got > 0:
+                self.assertLessEqual((held + got) * distance,
+                                     max_risk * equity + 1e-9)
 
 
 if __name__ == "__main__":

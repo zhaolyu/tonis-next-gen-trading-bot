@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, TYPE_CHECKING
 
+from risk import cap_position_fraction, cap_scale_in_notional
+
 if TYPE_CHECKING:
     from strategy import StrategySignal
 
@@ -62,6 +64,8 @@ class PaperTrader:
         db_manager: Optional['DatabaseManager'] = None,
         enable_database: bool = True,
         enable_csv_logging: bool = True,
+        max_position_risk_pct: Optional[float] = None,
+        max_position_size: Optional[float] = None,
     ):
         self.usdt_balance = initial_usdt
         self.base_balance = 0.0
@@ -71,6 +75,10 @@ class PaperTrader:
         self.log_path = log_path
         self.use_trailing_stop = use_trailing_stop
         self.trailing_stop_pct = trailing_stop_pct
+
+        # Per-trade risk limit; None leaves sizing uncapped (old behaviour)
+        self.max_position_risk_pct = max_position_risk_pct
+        self.max_position_size = max_position_size if max_position_size is not None else 1.0
         
         # Database integration
         self.db_manager = db_manager
@@ -396,15 +404,50 @@ class PaperTrader:
         
         return None
 
+    def _risk_capped_notional(self, price: float, fill_price: float, order_pct: float, signal) -> float:
+        """Quote amount to spend, shrunk to the per-trade risk limit if one is set"""
+        if self.max_position_risk_pct is None:
+            return self.usdt_balance * order_pct
+
+        if self.open_position and self.open_position.side == "long":
+            # Scale in: the whole position, at its stop, must stay within the limit
+            pos = self.open_position
+            requested = self.usdt_balance * min(order_pct, self.max_position_size)
+            notional = cap_scale_in_notional(
+                requested,
+                existing_cost=pos.entry_price * pos.amount,
+                stop_distance=(pos.entry_price - pos.stop_loss) / pos.entry_price,
+                equity=self.usdt_balance + self.base_balance * price,
+                max_risk_pct=self.max_position_risk_pct,
+            )
+        else:
+            # Same default stop the new position gets below
+            stop = signal.stop_loss if signal.stop_loss > 0 else fill_price * 0.98
+            fraction = cap_position_fraction(
+                order_pct,
+                entry_price=fill_price,
+                stop_price=stop,
+                max_risk_pct=self.max_position_risk_pct,
+                max_position_size=self.max_position_size,
+            )
+            notional = self.usdt_balance * fraction
+            requested = self.usdt_balance * order_pct
+
+        if notional <= 0:
+            logging.warning(f"Buy skipped: no room within {self.max_position_risk_pct:.2%} risk limit")
+        elif notional < requested:
+            logging.info(f"Buy capped ${requested:.2f} -> ${notional:.2f} by {self.max_position_risk_pct:.2%} risk limit")
+        return notional
+
     def _buy(self, price: float, order_pct: float, signal) -> Optional[TradeRecord]:
         """Open a long position or add to existing long position (scale in)"""
         if self.usdt_balance <= 0:
             return None
-        notional = self.usdt_balance * order_pct
+        fill_price = price * (1 + self.slippage)
+        notional = self._risk_capped_notional(price, fill_price, order_pct, signal)
         if notional <= 0:
             return None
 
-        fill_price = price * (1 + self.slippage)
         amount = notional / fill_price
         fee = notional * self.fee_rate
         self.usdt_balance -= notional + fee
