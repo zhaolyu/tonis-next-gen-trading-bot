@@ -397,5 +397,49 @@ class TestStatistics(unittest.TestCase):
             self.assertIn(field, stats)
 
 
+class TestSignalSizingRespectsRiskLimit(unittest.TestCase):
+    """handle_signal must not size a buy past max_position_risk_pct (default 1%)"""
+
+    def setUp(self):
+        from strategies.base_strategy import StrategySignal
+        self.StrategySignal = StrategySignal
+        self.exchange = MockExchange()  # ask 50000
+        self.config = create_test_config()  # max size 35%, default stop 2%
+        self.trader = LiveTrader(self.exchange, self.config, mode=TradingMode.PAPER)
+        self.trader.usdt_balance = 1000.0
+
+    def _bullish(self, stop_loss=0.0, position_size=0.35):
+        return self.StrategySignal(
+            direction='bullish',
+            price=50000.0,
+            confidence=0.9,
+            timestamp=datetime.now(timezone.utc),
+            strategy_name='test',
+            stop_loss=stop_loss,
+            position_size=position_size,
+        )
+
+    def test_wide_stop_shrinks_position_to_one_percent_risk(self):
+        # 35% with a 5% stop would risk 1.75%; capped to 20% of 1000 USDT
+        trade = self.trader.handle_signal(self._bullish(stop_loss=47500.0))
+        self.assertIsNotNone(trade)
+        # Amounts are rounded down to 8 decimals, so allow one unit below
+        expected = 1000.0 * 0.20 / 50000.0
+        self.assertLessEqual(trade.amount, expected)
+        self.assertAlmostEqual(trade.amount, expected, delta=1e-8)
+
+    def test_default_stop_within_limit_keeps_requested_size(self):
+        # No signal stop -> config's 2% stop; 35% * 2% = 0.7% risk, unchanged
+        trade = self.trader.handle_signal(self._bullish(stop_loss=0.0))
+        self.assertIsNotNone(trade)
+        self.assertAlmostEqual(trade.amount, 1000.0 * 0.35 / 50000.0, places=8)
+
+    def test_stop_above_entry_places_no_trade(self):
+        trade = self.trader.handle_signal(self._bullish(stop_loss=51000.0))
+        self.assertIsNone(trade)
+        self.assertIsNone(self.trader.open_position)
+        self.assertEqual(self.trader.usdt_balance, 1000.0)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
