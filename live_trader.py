@@ -17,6 +17,8 @@ from decimal import Decimal, ROUND_DOWN
 from typing import Dict, List, Optional, TYPE_CHECKING
 from enum import Enum
 
+from risk import cap_position_fraction
+
 if TYPE_CHECKING:
     from strategy import StrategySignal
 
@@ -831,6 +833,32 @@ class LiveTrader:
         
         # Open new position
         if signal.direction == 'bullish' and not self.open_position:
+            # Enforce the per-trade risk limit against the stop this
+            # position will use (same default as _open_long_position)
+            stop_price = (
+                signal.stop_loss if signal.stop_loss > 0
+                else signal.price * (1 - self.config.stop_loss_pct)
+            )
+            capped_pct = cap_position_fraction(
+                order_pct,
+                entry_price=signal.price,
+                stop_price=stop_price,
+                max_risk_pct=self.config.max_position_risk_pct,
+                max_position_size=self.config.max_position_size,
+            )
+            if capped_pct <= 0:
+                self.logger.warning(
+                    f"Buy skipped: cannot size within risk limit "
+                    f"(price ${signal.price:.2f}, stop ${stop_price:.2f})"
+                )
+                return None
+            if capped_pct < order_pct:
+                self.logger.info(
+                    f"Position size capped {order_pct:.2%} -> {capped_pct:.2%} "
+                    f"to keep risk at or below {self.config.max_position_risk_pct:.2%}"
+                )
+            order_pct = capped_pct
+
             # Calculate buy amount
             available = self.get_available_usdt()
             notional = available * order_pct

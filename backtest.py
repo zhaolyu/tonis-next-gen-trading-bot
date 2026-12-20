@@ -205,6 +205,8 @@ def run_backtest(days_back: int = 30, use_database: bool = False, config_overrid
         db_manager=db_manager,
         enable_database=use_database,
         enable_csv_logging=True,
+        max_position_risk_pct=config.max_position_risk_pct,
+        max_position_size=config.max_position_size,
     )
     
     # Fetch historical data with pagination to respect the full time period

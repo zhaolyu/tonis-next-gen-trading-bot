@@ -1,0 +1,22 @@
+name: tests
+
+# Runs the tests that need no exchange, LLM or RAG packages (ccxt, ollama,
+# chromadb, sentence-transformers). The other test_*.py files still need
+# the full requirements.txt and are run by hand.
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install minimal dependencies
+        run: pip install python-dotenv "pandas>=2.1" "numpy<2" pytest
+      - name: Run tests
+        run: python -m pytest -q -p no:cacheprovider tests/unit tests/property test_live_trader.py
