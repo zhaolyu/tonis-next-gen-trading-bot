@@ -302,8 +302,7 @@ class TestPositionManagement(unittest.TestCase):
         self.trader.execute_market_buy(0.01)
         initial_trailing = self.trader.open_position.trailing_stop
         
-        # Simulate price increase
-        self.trader.open_position.highest_price = 52000.0
+        # Price makes a new high; the trailing stop should follow it up
         self.trader.update_position(52000.0)
         
         self.assertGreater(self.trader.open_position.trailing_stop, initial_trailing)
